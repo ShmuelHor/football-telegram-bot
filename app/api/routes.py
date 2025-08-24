@@ -4,10 +4,11 @@ from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..core import config
 from ..services.football_api import FootballAPI
+from ..services.telegram_service import send_message
 
 router = APIRouter()
 
@@ -41,6 +42,21 @@ async def upcoming_matches(request: Request, days: int = Query(7, ge=1, le=14)) 
     end = (start_dt + timedelta(days=days)).strftime("%Y-%m-%d")
     matches = await get_api(request).get_matches(start, end, config.TEAM_IDS)
     return {"from": start, "to": end, "count": len(matches), "matches": matches}
+
+
+@router.get("/digest/preview")
+async def preview_daily_digest(request: Request) -> dict:
+    """The daily digest as it would be sent now, without sending it."""
+    return {"message": await get_api(request).build_daily_matches_message()}
+
+
+@router.post("/digest/send")
+async def send_daily_digest(request: Request) -> dict:
+    """Send the daily digest to Telegram now."""
+    message = await get_api(request).build_daily_matches_message()
+    if not await send_message(message):
+        raise HTTPException(status_code=502, detail="Telegram rejected the message")
+    return {"status": "sent"}
 
 
 @router.get("/scheduler")

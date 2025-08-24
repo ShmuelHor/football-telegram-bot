@@ -13,12 +13,12 @@ from .services.telegram_service import send_message
 
 logger = logging.getLogger("football_bot")
 
-SCHEDULE_HOUR = 9
+DAILY_HOUR = 9
 WEEKLY_DAY = "sun"
 
 
 class FootballScheduler:
-    """Weekly schedule of the tracked teams."""
+    """Daily digest of all matches and a weekly schedule of the tracked teams."""
 
     def __init__(self, api: FootballAPI) -> None:
         self.api = api
@@ -27,8 +27,11 @@ class FootballScheduler:
 
     def start(self) -> None:
         self.scheduler.add_job(
+            self.send_daily_digest, CronTrigger(hour=DAILY_HOUR, minute=0, timezone=self.tz), id="daily"
+        )
+        self.scheduler.add_job(
             self.send_weekly_schedule,
-            CronTrigger(day_of_week=WEEKLY_DAY, hour=SCHEDULE_HOUR, minute=5, timezone=self.tz),
+            CronTrigger(day_of_week=WEEKLY_DAY, hour=DAILY_HOUR, minute=5, timezone=self.tz),
             id="weekly",
         )
         self.scheduler.start()
@@ -43,6 +46,10 @@ class FootballScheduler:
             job.id: job.next_run_time.strftime("%Y-%m-%d %H:%M:%S") if job.next_run_time else None
             for job in self.scheduler.get_jobs()
         }
+
+    async def send_daily_digest(self) -> None:
+        message = await self.api.build_daily_matches_message()
+        await send_message(message)
 
     async def send_weekly_schedule(self) -> None:
         now = datetime.now(self.tz)

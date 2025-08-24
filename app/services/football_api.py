@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -14,6 +15,32 @@ logger = logging.getLogger("football_bot")
 
 UTC = ZoneInfo("UTC")
 API_DATE_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+# Leagues appear in this order in the daily digest; any other league goes last.
+LEAGUE_PRIORITY = {
+    "Premier League": 1,
+    "Primera Division": 2,
+    "Serie A": 3,
+    "Bundesliga": 4,
+    "Ligue 1": 5,
+    "Eredivisie": 6,
+    "Primeira Liga": 7,
+    "Campeonato Brasileiro Série A": 8,
+}
+
+LEAGUE_ICONS = {
+    "Premier League": "🏴",
+    "Primera Division": "🇪🇸",
+    "Serie A": "🇮🇹",
+    "Bundesliga": "🇩🇪",
+    "Ligue 1": "🇫🇷",
+    "Eredivisie": "🇳🇱",
+    "Primeira Liga": "🇵🇹",
+    "Campeonato Brasileiro Série A": "🇧🇷",
+}
+
+DEFAULT_ICON = "⚽"
+NO_MATCHES_MESSAGE = "⚽ No matches scheduled for today"
 
 
 class FootballAPI:
@@ -69,6 +96,13 @@ class FootballAPI:
                     unique.append(match)
         return unique
 
+    async def fetch_all_matches(self) -> List[Dict]:
+        """Return every match the API currently exposes."""
+        assert self.client is not None
+        resp = await self.client.get(f"{config.FOOTBALL_API_URL}/matches", headers=self._headers)
+        resp.raise_for_status()
+        return resp.json().get("matches", [])
+
     # Helpers
 
     def utc_to_local(self, utc_iso: str) -> str:
@@ -79,7 +113,85 @@ class FootballAPI:
             return utc_iso
         return dt_utc.astimezone(self.tz).strftime("%Y-%m-%d %H:%M")
 
+    def is_on_local_date(self, match: Dict, date: str) -> bool:
+        """True if the match kicks off on the given local date (YYYY-MM-DD)."""
+        return self.utc_to_local(match.get("utcDate", ""))[:10] == date
+
+    @staticmethod
+    def group_matches_by_league(matches: List[Dict]) -> Dict[str, List[Dict]]:
+        grouped: Dict[str, List[Dict]] = defaultdict(list)
+        for match in matches:
+            grouped[match.get("competition", {}).get("name", "Unknown League")].append(match)
+        return dict(grouped)
+
+    @staticmethod
+    def sort_leagues(grouped: Dict[str, List[Dict]]) -> List[Tuple[str, List[Dict]]]:
+        return sorted(grouped.items(), key=lambda item: LEAGUE_PRIORITY.get(item[0], 99))
+
+    @staticmethod
+    def get_league_icon(league_name: str) -> str:
+        return LEAGUE_ICONS.get(league_name, DEFAULT_ICON)
+
     # Formatting
+
+    def format_match_line(self, match: Dict) -> str:
+        """One line of the daily digest, based on the match status."""
+        home = match.get("homeTeam", {})
+        away = match.get("awayTeam", {})
+        home_name = home.get("shortName", "Unknown")
+        away_name = away.get("shortName", "Unknown")
+        home_display = home_name
+        away_display = away_name
+
+        status = match.get("status", "UNKNOWN")
+        local_time = self.utc_to_local(match.get("utcDate", ""))
+        time_part = local_time.split(" ")[1] if " " in local_time else local_time
+
+        if status == "FINISHED":
+            score = match.get("score", {}).get("fullTime", {})
+            return f"    ⚽ {home_display} `{score.get('home', 0)}-{score.get('away', 0)}` {away_display} ✅"
+        if status == "TIMED":
+            return f"    🕐 `{time_part}` │ {home_display} **VS** {away_display}"
+        if status == "IN_PLAY":
+            return f"    🔴 **LIVE** │ {home_display} **VS** {away_display}"
+        if status in ("HALFTIME", "PAUSED"):
+            label = "HALF TIME" if status == "HALFTIME" else "PAUSED"
+            return f"    ⏸️ **{label}** │ {home_display} **VS** {away_display}"
+        return f"    📅 {home_display} **VS** {away_display} `({status})`"
+
+    def build_daily_message(self, matches: List[Dict], now: Optional[datetime] = None) -> str:
+        """Daily digest: matches grouped by league."""
+        if not matches:
+            return NO_MATCHES_MESSAGE
+
+        now = now or datetime.now(self.tz)
+        matches = sorted(matches, key=lambda m: m.get("utcDate", ""))
+        grouped = self.group_matches_by_league(matches)
+
+        parts = [f"⚽ **Today's Football Matches - {now.strftime('%d/%m/%Y')}**", ""]
+        for league_name, league_matches in self.sort_leagues(grouped):
+            parts.append(f"{self.get_league_icon(league_name)} **{league_name}**")
+            parts.extend(self.format_match_line(match) for match in league_matches)
+            parts.append("")
+
+        parts.append(f"Total: {len(matches)} matches in {len(grouped)} leagues")
+        return "\n".join(parts)
+
+    async def build_daily_matches_message(self) -> str:
+        """Fetch today's matches (local time) and build the daily digest."""
+        today = datetime.now(self.tz).strftime("%Y-%m-%d")
+        try:
+            all_matches = await self.fetch_all_matches()
+        except httpx.HTTPStatusError as e:
+            logger.error("Football API returned %s", e.response.status_code)
+            return "⚽ Error fetching today's matches"
+        except httpx.RequestError as e:
+            logger.error("Could not reach the football API: %s", e)
+            return "⚽ Error connecting to football API"
+
+        today_matches = [m for m in all_matches if self.is_on_local_date(m, today)]
+        logger.info("Found %d matches for %s", len(today_matches), today)
+        return self.build_daily_message(today_matches)
 
     def format_schedule_entry(self, match: Dict) -> str:
         home = match.get("homeTeam", {}).get("name", "")

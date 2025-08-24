@@ -10,6 +10,7 @@ from app.core import config
 from app.core.logging_config import setup_logging
 from app.scheduler import FootballScheduler
 from app.services.football_api import FootballAPI
+from app.services.telegram_service import send_message
 
 logger = setup_logging()
 
@@ -23,6 +24,9 @@ async def lifespan(app: FastAPI):
     app.state.football_api = api
     app.state.scheduler = scheduler
     logger.info("Application started")
+
+    if not await send_message("🟢 Football bot is up and running."):
+        logger.warning("Could not send the startup message to Telegram")
 
     yield
 
