@@ -41,6 +41,8 @@ LEAGUE_ICONS = {
 
 DEFAULT_ICON = "⚽"
 NO_MATCHES_MESSAGE = "⚽ No matches scheduled for today"
+SEPARATOR = "━" * 45
+LEAGUE_SEPARATOR = "┈" * 42
 
 
 class FootballAPI:
@@ -140,8 +142,8 @@ class FootballAPI:
         away = match.get("awayTeam", {})
         home_name = home.get("shortName", "Unknown")
         away_name = away.get("shortName", "Unknown")
-        home_display = home_name
-        away_display = away_name
+        home_display = f"[{home_name}]({home['crest']})" if home.get("crest") else home_name
+        away_display = f"[{away_name}]({away['crest']})" if away.get("crest") else away_name
 
         status = match.get("status", "UNKNOWN")
         local_time = self.utc_to_local(match.get("utcDate", ""))
@@ -160,7 +162,7 @@ class FootballAPI:
         return f"    📅 {home_display} **VS** {away_display} `({status})`"
 
     def build_daily_message(self, matches: List[Dict], now: Optional[datetime] = None) -> str:
-        """Daily digest: matches grouped by league."""
+        """Daily digest: matches grouped by league, followed by a summary."""
         if not matches:
             return NO_MATCHES_MESSAGE
 
@@ -168,13 +170,30 @@ class FootballAPI:
         matches = sorted(matches, key=lambda m: m.get("utcDate", ""))
         grouped = self.group_matches_by_league(matches)
 
-        parts = [f"⚽ **Today's Football Matches - {now.strftime('%d/%m/%Y')}**", ""]
-        for league_name, league_matches in self.sort_leagues(grouped):
-            parts.append(f"{self.get_league_icon(league_name)} **{league_name}**")
+        parts = [
+            "⚽🏆 **TODAY'S FOOTBALL MATCHES** 🏆⚽",
+            f"📅 *{now.strftime('%A, %d/%m/%Y')}* │ 🇮🇱 Israel Time",
+            SEPARATOR,
+            "",
+        ]
+        for index, (league_name, league_matches) in enumerate(self.sort_leagues(grouped)):
+            if index > 0:
+                parts.append(LEAGUE_SEPARATOR)
+            parts.append(
+                f"{self.get_league_icon(league_name)} **{league_name}** `({len(league_matches)} matches)`"
+            )
             parts.extend(self.format_match_line(match) for match in league_matches)
             parts.append("")
 
-        parts.append(f"Total: {len(matches)} matches in {len(grouped)} leagues")
+        parts.extend([
+            SEPARATOR,
+            "📊 **SUMMARY:**",
+            f"🏟️ Total matches: `{len(matches)}`",
+            f"🏆 Leagues: `{len(grouped)}`",
+            f"⏰ Updated: `{now.strftime('%H:%M')}`",
+            "",
+            "🔔 *Next update tomorrow at 09:00*",
+        ])
         return "\n".join(parts)
 
     async def build_daily_matches_message(self) -> str:
